@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Тайный Санта 🎁 </title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background: linear-gradient(135deg, #c31432 0%, #240b36 100%);
+  min-height: 100vh; color: #333; padding: 16px;
+  display: flex; justify-content: center; align-items: flex-start;
+}
+.container {
+  width: 100%; max-width: 480px; background: #fff;
+  border-radius: 20px; padding: 24px;
+  box-shadow: 0 20px 60px rgba(0,0,0,0.3); margin: 20px 0;
+}
+h1 { font-size: 28px; margin-bottom: 8px; text-align: center; }
+h2 { font-size: 18px; margin: 20px 0 12px; }
+.subtitle { text-align: center; color: #666; margin-bottom: 24px; font-size: 14px; }
+input, textarea, button {
+  font-family: inherit; font-size: 16px; width: 100%;
+  border-radius: 12px; border: 2px solid #e0e0e0;
+  padding: 12px 16px; margin-bottom: 12px;
+  transition: border-color 0.2s, background 0.2s;
+}
+input:focus, textarea:focus { outline: none; border-color: #c31432; }
+textarea { resize: vertical; min-height: 80px; }
+button { cursor: pointer; border: none; font-weight: 600; background: #c31432; color: #fff; }
+button:hover:not(:disabled) { background: #a01028; }
+button:disabled { background: #ccc; cursor: not-allowed; }
+button.secondary { background: #f0f0f0; color: #333; }
+button.secondary:hover { background: #e0e0e0; }
+.players { margin: 8px 0; }
+.player {
+  display: flex; align-items: center; padding: 12px;
+  background: #f9f9f9; border-radius: 10px;
+  margin-bottom: 8px; gap: 8px;
+}
+.player.me { background: #fff4f4; border: 1px solid #ffcccc; }
+.player .name { font-weight: 600; }
+.player .wish { font-size: 13px; color: #666; margin-top: 2px; }
+.badge { font-size: 11px; color: #c31432; background: #ffe0e0;
+  padding: 2px 8px; border-radius: 8px; margin-left: 6px; }
+.link-box {
+  background: #f0f0f0; padding: 12px; border-radius: 10px;
+  font-size: 13px; word-break: break-all; margin-bottom: 12px;
+  font-family: monospace; user-select: all; -webkit-user-select: all;
+}
+.step { font-size: 13px; color: #999; margin-bottom: 8px;
+  text-transform: uppercase; letter-spacing: 1px; }
+.result-card {
+  background: linear-gradient(135deg, #ffe0e0, #ffd0d0);
+  padding: 20px; border-radius: 16px; text-align: center; margin: 16px 0;
+}
+.result-card .label { font-size: 13px; color: #666;
+  text-transform: uppercase; letter-spacing: 1px; }
+.result-card .name { font-size: 28px; font-weight: 700;
+  color: #c31432; margin: 8px 0; }
+.result-card .wish { font-size: 15px; color: #333; margin-top: 12px;
+  padding: 12px; background: rgba(255,255,255,0.6); border-radius: 10px; }
+.hint { font-size: 13px; color: #999; text-align: center; margin-top: 12px; }
+.error { color: #c31432; font-size: 13px; margin-bottom: 12px;
+  text-align: center; padding: 10px; background: #ffe0e0; border-radius: 8px; }
+.divider { text-align: center; margin: 20px 0; color: #999; }
+.warn {
+  background: #fff3cd; border: 1px solid #ffe69c; color: #664d03;
+  padding: 14px; border-radius: 12px; font-size: 14px;
+  margin-bottom: 16px; line-height: 1.5;
+}
+.warn strong { display: block; margin-bottom: 6px; }
+.warn a { color: #664d03; font-weight: 600; }
+.help-box {
+  background: #f0f7ff; border: 1px solid #b8daff;
+  padding: 14px; border-radius: 12px; font-size: 13px;
+  line-height: 1.6; color: #004085;
+}
+.help-box ol { padding-left: 18px; margin: 8px 0; }
+.help-box li { margin-bottom: 4px; }
+.spinner { text-align: center; font-size: 48px; padding: 30px; }
+</style>
+</head>
+<body>
+<div class="container" id="app"></div>
+<script>
+(function() {
+  'use strict';
+
+  const STORAGE_KEY = 'ss_player_id_v2';
+  const NTFY_BASE = 'https://ntfy.sh';
+  const REQUEST_TIMEOUT = 10000;
+  const POLL_INTERVAL = 1500;
+  const MAX_RETRIES = 6;
+
+  const isFileProtocol = location.protocol === 'file:';
+let myId = localStorage.getItem(STORAGE_KEY);
+  if (!myId) {
+    myId = 'p_' + Math.random().toString(36).slice(2, 10);
+    localStorage.setItem(STORAGE_KEY, myId);
+  }
+
+  const app = document.getElementById('app');
+  const state = {
+    gameId: null,
+    game: null,
+    error: null,
+    loading: false,
+    syncFailed: false,
+    polling: false
+  };
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({
+      '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+    }[c]));
+  }
+
+  function getBaseUrl() {
+    return location.href.split(/[?#]/)[0];
+  }
+
+  function getShareUrl(gameId) {
+    return getBaseUrl() + '?g=' + encodeURIComponent(gameId);
+  }
+
+  function setGameIdInUrl(gameId) {
+    try {
+      if (gameId) {
+        history.replaceState(null, '', '?g=' + encodeURIComponent(gameId));
+      } else {
+        history.replaceState(null, '', getBaseUrl());
+      }
+    } catch (e) {
+    }
+  }
+
+  function parseGameId() {
+    try {
+      const params = new URLSearchParams(location.search);
+      const id = params.get('g');
+      if (id && /^[a-z0-9]{4,20}$/i.test(id)) return id.toLowerCase();
+    } catch (e) {}
+    return null;
+  }
+
+  function topicFor(id) {
+    return 'ss-v2-' + id;
+  }
+
+  async function fetchWithTimeout(url, options = {}) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT);
+    try {
+      return await fetch(url, { ...options, signal: ctrl.signal, cache: 'no-store' });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async function fetchLatest(gameId) {
+    try {
+      const res = await fetchWithTimeout(
+        `${NTFY_BASE}/${topicFor(gameId)}/json?poll=1&since=12h`
+      );
+      if (!res.ok) return null;
+      const text = await res.text();
+      let latest = null;
+      for (const line of text.split('\n')) {
+        if (!line.trim()) continue;
+        try {
+          const m = JSON.parse(line);
+          if (m.event === 'message' && m.message) {
+            const g = JSON.parse(m.message);
+            if (g && typeof g.version === 'number') {
+              if (!latest || g.version > latest.version) latest = g;
+            }
+          }
+        } catch (e) {}
+      }
+      state.syncFailed = false;
+      return latest;
+    } catch (e) {
+      console.warn('fetchLatest error', e);
+      state.syncFailed = true;
+      return null;
+    }
+  }
+
+  async function publish(gameId, game) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetchWithTimeout(`${NTFY_BASE}/${topicFor(gameId)}`, {
+          method: 'POST',
+          body: JSON.stringify(game),
+          headers: { 'Content-Type': 'text/plain' }
+        });
+        if (res.ok) { state.syncFailed = false; return true; }
+      } catch (e) {
+        console.warn('publish attempt failed', attempt, e);
+      }
+      await new Promise(r => setTimeout(r, 500));
+    }
+    state.syncFailed = true;
+    return false;
+  }
+
+  async function updateGame(mutator) {
+    const latest = await fetchLatest(state.gameId);
+    const game = latest || state.game || {
+      version: 0, host: myId, players: [], drawn: false, assignments: {}
+    };
+    mutator(game);
+    // Монотонная версия — timestamp + рандом, чтобы избежать коллизий
+    game.version = Date.now() + Math.random();
+    const ok = await publish(state.gameId, game);
+    if (!ok) {
+      state.error = 'Не удалось сохранить. Проверьте интернет и попробуйте снова.';
+    }
+    state.game = game;
+    return game;
+  }
+
+  function startPolling() {
+    if (state.polling) return;
+    state.polling = true;
+    setInterval(async () => {
+      if (document.hidden || !state.gameId) return;
+      const latest = await fetchLatest(state.gameId);
+if (latest && (!state.game || latest.version > state.game.version)) {
+        state.game = latest;
+        render();
+      } else if (state.syncFailed && state.game) {
+        render();
+      }
+    }, POLL_INTERVAL);
+  }
+  async function loadGame(retries = 0) {
+    state.loading = true;
+    state.error = null;
+    render();
+
+    const latest = await fetchLatest(state.gameId);
+    if (latest) {
+      state.game = latest;
+      state.loading = false;
+      render();
+      startPolling();
+      return;
+    }
+
+    if (retries < MAX_RETRIES) {
+      state.loading = false;
+      render();
+      setTimeout(() => {
+        if (state.gameId && !state.game) loadGame(retries + 1);
+      }, 1200);
+    } else {
+      state.loading = false;
+      state.error = 'Игра не найдена. Возможно, ссылка устарела или повреждена.';
+      state.gameId = null;
+      state.game = null;
+      setGameIdInUrl(null);
+      render();
+    }
+  }
+  function renderHome() {
+    app.innerHTML = `
+      <h1>🎁  Тайный Санта</h1>
+      <p class="subtitle">Обменяйтесь подарками с друзьями</p>
+
+      ${isFileProtocol ? `
+        <div class="warn">
+          <strong>⚠️  Вы открыли файл локально</strong>
+          Чтобы друзья могли присоединиться, разместите файл на любом
+          бесплатном хостинге — см. инструкцию ниже.
+        </div>
+      ` : ''}
+
+      <button id="createBtn">Создать игру</button>
+      <div class="divider">или</div>
+      <input type="text" id="joinInput" placeholder="Вставьте ссылку или код игры" />
+      <button id="joinBtn" class="secondary">Присоединиться</button>
+
+      ${state.error ? `<div class="error">${escapeHtml(state.error)}</div>` : ''}
+
+      <div style="margin-top: 24px;">
+        <button id="helpBtn" class="secondary">📖  Как поделиться игрой?</button>
+      </div>
+      <div id="helpBox"></div>
+    `;
+    document.getElementById('createBtn').onclick = createGame;
+    document.getElementById('joinBtn').onclick = () => {
+      const raw = document.getElementById('joinInput').value.trim();
+      let gid = null;
+      const m = raw.match(/[?&]g=([a-z0-9]+)/i);
+      if (m) gid = m[1].toLowerCase();
+      else if (/^[a-z0-9]{4,12}$/i.test(raw)) gid = raw.toLowerCase();
+      if (!gid) {
+        state.error = 'Не удалось распознать код игры';
+        render();
+        return;
+      }
+      state.gameId = gid;
+      state.game = null;
+      state.error = null;
+      setGameIdInUrl(gid);
+      render();
+    };
+    document.getElementById('helpBtn').onclick = showHelp;
+  }
+
+  function showHelp() {
+    document.getElementById('helpBox').innerHTML = `
+      <div class="help-box" style="margin-top:16px;">
+        <strong>Как сделать рабочую ссылку:</strong>
+        <ol>
+          <li>Скачайте HTML-файл этого приложения.</li>
+          <li>Откройте <b>app.netlify.com/drop</b> — перетащите файл туда.</li>
+          <li>Через 10–20 секунд получите ссылку вида
+              <code>https://xxx.netlify.app</code>.</li>
+          <li>Открывайте игру по этой ссылке и делитесь ей в чате.</li>
+        </ol>
+        <b>Альтернативы:</b> GitHub Pages, Cloudflare Pages, Vercel.
+      </div>
+    `;
+  }
+
+  async function createGame() {
+    const gid = Math.random().toString(36).slice(2, 8);
+    state.gameId = gid;
+    state.game = {
+      version: Date.now(), host: myId, players: [], drawn: false, assignments: {}
+    };
+    const ok = await publish(gid, state.game);
+    if (!ok) {
+      state.error = 'Не удалось создать игру. Проверьте интернет.';
+      state.gameId = null;
+      state.game = null;
+      render();
+      return;
+    }
+    setGameIdInUrl(gid);
+    state.error = null;
+    render();
+    startPolling();
+  }
+
+  function renderLoading() {
+    app.innerHTML = `
+      <h1>🎁  Тайный Санта</h1>
+      <p class="subtitle">Загрузка игры…</p>
+      <div class="spinner">⏳ </div>
+    `;
+  }
+
+  function renderJoin() {
+    const url = getShareUrl(state.gameId);
+    app.innerHTML = `
+22:07
+<h1>🎁  Тайный Санта</h1>
+      <p class="subtitle">Присоединитесь к игре</p>
+
+      ${isFileProtocol ? `
+        <div class="warn">
+          <strong>⚠️  Локальный файл</strong>
+          Ссылка ниже откроется только у вас. Разместите файл на хостинге
+          (например, <a href="https://app.netlify.com/drop" target="_blank">Netlify Drop</a>).
+        </div>
+      ` : ''}
+
+      <div class="step">Ссылка для друзей</div>
+      <div class="link-box">${escapeHtml(url)}</div>
+      <button id="copyBtn" class="secondary">📋  Скопировать ссылку</button>
+
+      <h2>Ваши данные</h2>
+      <input type="text" id="nameInput" placeholder="Ваше имя" maxlength="30" />
+      <textarea id="wishInput" placeholder="Что вы хотите в подарок? (увидит только ваш Санта)" maxlength="200"></textarea>
+      <button id="joinBtn">Присоединиться</button>
+      <button id="backBtn" class="secondary">← На главную</button>
+      ${state.error ? `<div class="error">${escapeHtml(state.error)}</div>` : ''}
+    `;
+    document.getElementById('nameInput').focus();
+    document.getElementById('copyBtn').onclick = () => copyLink('copyBtn');
+    document.getElementById('joinBtn').onclick = async () => {
+      const name = document.getElementById('nameInput').value.trim();
+      const wish = document.getElementById('wishInput').value.trim();
+      if (!name) { state.error = 'Введите имя'; render(); return; }
+      state.error = null;
+      const btn = document.getElementById('joinBtn');
+      btn.disabled = true;
+      btn.textContent = 'Присоединяемся…';
+
+      await updateGame(game => {
+        if (!game.players.find(p => p.id === myId)) {
+          game.players.push({ id: myId, name, wish });
+        }
+      });
+      await new Promise(r => setTimeout(r, 500));
+      const check = await fetchLatest(state.gameId);
+      if (check && !check.players.find(p => p.id === myId)) {
+        await updateGame(game => {
+          if (!game.players.find(p => p.id === myId)) {
+            game.players.push({ id: myId, name, wish });
+          }
+        });
+      }
+      if (check) state.game = check;
+      render();
+      startPolling();
+    };
+    document.getElementById('backBtn').onclick = () => {
+      setGameIdInUrl(null);
+      state.gameId = null;
+      state.game = null;
+      state.error = null;
+      render();
+    };
+  }
+
+  function renderLobby(me) {
+    const isHost = state.game.host === myId;
+    const url = getShareUrl(state.gameId);
+    const canDraw = state.game.players.length >= 3;
+    app.innerHTML = `
+      <h1>🎁  Тайный Санта</h1>
+      <p class="subtitle">Ожидание игроков…</p>
+
+      ${isFileProtocol ? `
+        <div class="warn">
+          <strong>⚠️  Локальный файл</strong>
+          Разместите файл на хостинге, чтобы друзья могли открыть ссылку.
+        </div>
+      ` : ''}
+
+      <div class="step">Ссылка для друзей</div>
+      <div class="link-box">${escapeHtml(url)}</div>
+      <button id="copyBtn" class="secondary">📋  Скопировать ссылку</button>
+
+      ${state.syncFailed ? `<div class="error">Связь с сервером прервана. Переподключение…</div>` : ''}
+      ${state.error ? `<div class="error">${escapeHtml(state.error)}</div>` : ''}
+
+      <h2>Игроки (${state.game.players.length})</h2>
+      <div class="players">
+        ${state.game.players.map(p => `
+          <div class="player ${p.id === myId ? 'me' : ''}">
+            <div style="flex:1">
+              <div class="name">
+                ${escapeHtml(p.name)}
+                ${p.id === myId ? '<span class="badge">вы</span>' : ''}
+                ${p.id === state.game.host ? ' 👑 ' : ''}
+              </div>
+              ${p.wish ? `<div class="wish">🎁  ${escapeHtml(p.wish)}</div>` : ''}
+            </div>
+          </div>
+        `).join('')}
+      </div>
+
+      <h2>Ваше пожелание</h2>
+      <textarea id="wishInput" maxlength="200" placeholder="Что вы хотите в подарок?">${escapeHtml(me.wish || '')}</textarea>
+22:07
+<button id="saveWishBtn" class="secondary">Сохранить пожелание</button>
+
+      ${isHost ? `
+        <h2>Жеребьёвка</h2>
+        <button id="drawBtn" ${canDraw ? '' : 'disabled'}>
+          ${canDraw ? '🎲  Запустить жеребьёвку' : `Нужно минимум 3 игрока (сейчас ${state.game.players.length})`}
+        </button>
+      ` : `<p class="hint">Ждём, когда хост запустит жеребьёвку 🎲 </p>`}
+    `;
+    document.getElementById('copyBtn').onclick = () => copyLink('copyBtn');
+    document.getElementById('saveWishBtn').onclick = async () => {
+      const wish = document.getElementById('wishInput').value.trim();
+      await updateGame(game => {
+        const p = game.players.find(p => p.id === myId);
+        if (p) p.wish = wish;
+      });
+      render();
+    };
+    if (isHost) {
+      document.getElementById('drawBtn').onclick = async () => {
+        if (!canDraw) return;
+        const btn = document.getElementById('drawBtn');
+        btn.disabled = true;
+        btn.textContent = 'Жеребьёвка…';
+        await updateGame(game => {
+          const ids = game.players.map(p => p.id);
+          for (let i = ids.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [ids[i], ids[j]] = [ids[j], ids[i]];
+          }
+          game.assignments = {};
+          for (let i = 0; i < ids.length; i++) {
+            game.assignments[ids[i]] = ids[(i + 1) % ids.length];
+          }
+          game.drawn = true;
+        });
+        render();
+      };
+    }
+  }
+
+  function renderResult(me) {
+    const targetId = state.game.assignments[myId];
+    const target = state.game.players.find(p => p.id === targetId);
+    if (!target) {
+      app.innerHTML = `<h1>🎁 </h1><p class="subtitle">Не удалось найти вашу пару…</p>`;
+      return;
+    }
+    app.innerHTML = `
+      <h1>🎁  Тайный Санта</h1>
+      <p class="subtitle">Жеребьёвка завершена!</p>
+      <div class="result-card">
+        <div class="label">Вы дарите подарок</div>
+        <div class="name">${escapeHtml(target.name)}</div>
+        <div class="wish">
+          ${target.wish
+            ? '🎁  Пожелание: ' + escapeHtml(target.wish)
+            : 'Пожелание не указано — проявите фантазию!'}
+        </div>
+      </div>
+      <p class="hint">🤫  Никому не говорите, кому вы дарите!</p>
+    `;
+  }
+
+  async function copyLink(btnId) {
+    const url = getShareUrl(state.gameId);
+    let copied = false;
+
+    // 1) Clipboard API
+    if (navigator.clipboard && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(url);
+        copied = true;
+      } catch (e) {}
+    }
+
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch (e) {}
+    }
+    if (!copied) {
+      prompt('Скопируйте ссылку вручную:', url);
+      return;
+    }
+
+    const btn = document.getElementById(btnId);
+    if (!btn) return;
+    const orig = btn.textContent;
+    btn.textContent = '✅  Скопировано!';
+    setTimeout(() => { if (btn) btn.textContent = orig; }, 2000);
+  }
+
+  function render() {
+    const urlId = parseGameId();
+    if (urlId && urlId !== state.gameId) {
+      state.gameId = urlId;
+      state.game = null;
+      state.error = null;
+    }
+
+    if (!state.gameId) { renderHome(); return; }
+    if (state.loading) { renderLoading(); return; }
+    if (!state.game) {
+      renderLoading();
+      loadGame();
+      return;
+    }
+
+    const me = state.game.players.find(p => p.id === myId);
+    if (!me) { renderJoin(); return; }
+    if (state.game.drawn) { renderResult(me); return; }
+    renderLobby(me);
+  }
+
+window.addEventListener('popstate', () => {
+    const id = parseGameId();
+    if (id !== state.gameId) {
+      state.gameId = id;
+      state.game = null;
+      state.error = null;
+      render();
+    }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
+22:07
